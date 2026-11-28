@@ -205,6 +205,15 @@ pub struct Placement {
     pub visible: bool,
 }
 
+/// A free rectangular region inside a Space (logical coordinates + screen Rect).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmptySlot {
+    pub span: Span,
+    pub top: i32,
+    pub height: Height,
+    pub rect: Rect,
+}
+
 /// Where to insert a window into a strip (drag in the overview / pick mode).
 /// Always relative to a window already in that strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,4 +266,7 @@ pub struct Strip {
     pub(crate) gap: i32,
     /// Most recent swap of a full-space window, not yet retrieved by the app (see `take_move_cue`).
     pub(crate) cue: Option<(WindowId, Dir)>,
+    /// Most-recently-focused window history (newest at the back), used to reveal the
+    /// most recent Space when a window is dragged out to float.
+    pub(crate) recent_focus: Vec<WindowId>,
 }

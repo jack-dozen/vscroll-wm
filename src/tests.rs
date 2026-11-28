@@ -563,3 +563,63 @@ fn slot_steal_includes_minimized_windows_and_works_on_full_space() {
     assert_eq!(at(&s, B), rect(0, 0, 1920, 1080));
     assert_eq!(s.spaces()[0].items[0].id, A);
 }
+
+#[test]
+fn empty_slots_detection_and_fill_empty_slot_without_displacing() {
+    // Space 0: A(Left, Full) -> empty slot is (Right, 0, Full).
+    // Space 1: B(Full)
+    let mut s = strip();
+    s.add_window(A);
+    s.snap(Dir::Left);
+    s.add_window(B);
+    s.set_focus(A);
+
+    let slots = s.empty_slots_in_active_space();
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0].span, Span::Right);
+    assert_eq!(slots[0].top, 0);
+    assert_eq!(slots[0].height, Height::Full);
+    assert_eq!(slots[0].rect, rect(960, 0, 960, 1080));
+
+    // Fill empty right half with B: A stays untouched, B joins Space 0, Space 1 removed!
+    assert!(s.fill_empty_slot(B, slots[0]));
+    assert_eq!(s.spaces().len(), 1);
+    assert_eq!(s.focused(), Some(B));
+    assert_eq!(at(&s, A), rect(0, 0, 960, 1080));
+    assert_eq!(at(&s, B), rect(960, 0, 960, 1080));
+    assert!(s.empty_slots_in_active_space().is_empty());
+
+    // Shrink B to (Right, Top) -> empty slot is bottom-right quarter!
+    s.snap(Dir::Up);
+    let q_slots = s.empty_slots_in_active_space();
+    assert_eq!(q_slots.len(), 1);
+    assert_eq!(q_slots[0].span, Span::Right);
+    assert_eq!(q_slots[0].top, 500);
+    assert_eq!(q_slots[0].height, Height::Half);
+    assert_eq!(q_slots[0].rect, rect(960, 540, 960, 540));
+
+    // Add brand-new window C directly into the empty bottom-right quarter!
+    assert!(s.add_window_in_empty_slot(C, q_slots[0]));
+    assert_eq!(s.spaces().len(), 1);
+    assert_eq!(s.focused(), Some(C));
+    assert_eq!(at(&s, C), rect(960, 540, 960, 540));
+}
+
+#[test]
+fn remove_window_focus_mru_reveals_most_recent_space() {
+    // Space 0: A, Space 1: B, Space 2: C.
+    // Visit A (Space 0), then jump to C (Space 2).
+    // Floating C should reveal Space 0 (A), NOT Space 1 (B)!
+    let mut s = strip();
+    s.add_window(A);
+    s.add_window(B);
+    s.add_window(C);
+    s.set_focus(A);
+    s.set_focus(C);
+
+    s.remove_window_focus_mru(C);
+    assert_eq!(s.spaces().len(), 2);
+    assert_eq!(s.focused(), Some(A));
+    assert_eq!(at(&s, A), rect(0, 0, 1920, 1080));
+    assert!(vis(&s, A));
+}

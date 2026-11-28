@@ -168,6 +168,10 @@ impl Strip {
             self.scroll_y = self.scroll_y.clamp(0, max_scroll);
             return;
         };
+        if self.recent_focus.last() != Some(&fid) {
+            self.recent_focus.retain(|&w| w != fid);
+            self.recent_focus.push(fid);
+        }
         let mut vis_idx = 0i32;
         for sp in &self.spaces {
             let has_visible = sp.items.iter().any(|it| it.span != Span::Hidden);

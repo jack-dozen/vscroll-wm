@@ -16,6 +16,7 @@ impl Strip {
             min_widths: HashMap::new(),
             gap: 0,
             cue: None,
+            recent_focus: Vec::new(),
         }
     }
 
@@ -460,12 +461,38 @@ impl Strip {
         self.spaces[si].items.remove(ii);
         self.min_heights.remove(&id);
         self.min_widths.remove(&id);
+        self.recent_focus.retain(|&w| w != id);
         let space_empty = self.spaces[si].items.is_empty();
         if space_empty {
             self.spaces.remove(si);
         }
         if self.focused == Some(id) {
             self.focused = self.pick_focus(si);
+        }
+        self.ensure_visible();
+    }
+
+    /// Remove `id` (e.g. dragged out to float) and switch focus to the most recently
+    /// focused remaining visible window so the background reveals the most recent Space.
+    pub fn remove_window_focus_mru(&mut self, id: WindowId) {
+        let Some((si, ii)) = self.find_item(id) else {
+            return;
+        };
+        self.spaces[si].items.remove(ii);
+        self.min_heights.remove(&id);
+        self.min_widths.remove(&id);
+        self.recent_focus.retain(|&w| w != id);
+        if self.spaces[si].items.is_empty() {
+            self.spaces.remove(si);
+        }
+        if self.focused == Some(id) {
+            let mru = self
+                .recent_focus
+                .iter()
+                .rev()
+                .copied()
+                .find(|&w| self.item(w).is_some_and(|it| it.span != Span::Hidden));
+            self.focused = mru.or_else(|| self.pick_focus(si));
         }
         self.ensure_visible();
     }
@@ -1223,6 +1250,161 @@ impl Strip {
         self.min_heights.remove(&old_id);
         self.min_widths.remove(&old_id);
         self.focused = Some(target);
+        self.ensure_visible();
+        true
+    }
+
+    /// Find non-overlapping empty regions inside the active Space (ordered largest first),
+    /// with their exact screen pixel `Rect` (including gap inset).
+    pub fn empty_slots_in_active_space(&self) -> Vec<EmptySlot> {
+        let Some(fid) = self.focused else {
+            return Vec::new();
+        };
+        let Some((si, _)) = self.find_item(fid) else {
+            return Vec::new();
+        };
+        let space = &self.spaces[si];
+        let c = self.content();
+        let g = self.gap / 2;
+        let lw = self.space_left_width(space, c.w);
+
+        let candidates: [(Span, i32, Height); 8] = [
+            // Half-screen regions first (preferred)
+            (Span::Right, 0, Height::Full),
+            (Span::Left, 0, Height::Full),
+            (Span::Full, 500, Height::Half),
+            (Span::Full, 0, Height::Half),
+            // Quarter-screen regions
+            (Span::Right, 0, Height::Half),
+            (Span::Right, 500, Height::Half),
+            (Span::Left, 0, Height::Half),
+            (Span::Left, 500, Height::Half),
+        ];
+
+        let mut chosen: Vec<(Span, i32, Height)> = Vec::new();
+        let mut out = Vec::new();
+
+        for (span, top, height) in candidates {
+            if space.has_overlap(span, top, height, None) {
+                continue;
+            }
+            // Skip if already covered by a larger empty slot we chose.
+            let probe = Item {
+                id: WindowId(0),
+                span,
+                top,
+                height,
+                restore: span,
+                split: space.split,
+            };
+            if chosen
+                .iter()
+                .any(|&(cs, ct, ch)| probe.overlaps_rect(cs, ct, ch))
+            {
+                continue;
+            }
+            chosen.push((span, top, height));
+
+            let (x, w) = match span {
+                Span::Full => (0, c.w),
+                Span::Left => (0, lw),
+                Span::Right => (lw, c.w - lw),
+                Span::Hidden => continue,
+            };
+            let (vy0, vy1) = probe.v_range();
+            let y0 = (c.h as i64 * vy0 as i64 / 1000) as i32;
+            let y1 = if vy1 >= 1000 {
+                c.h
+            } else {
+                (c.h as i64 * vy1 as i64 / 1000) as i32
+            };
+            let rect = Rect {
+                x: c.x + x + g,
+                y: c.y + y0 + g,
+                w: (w - 2 * g).max(1),
+                h: ((y1 - y0) - 2 * g).max(1),
+            };
+            out.push(EmptySlot {
+                span,
+                top,
+                height,
+                rect,
+            });
+        }
+        out
+    }
+
+    /// Steal `target` (from another Space in this workspace) into an empty region `slot`
+    /// of the active Space without displacing any existing windows in the active Space.
+    /// Hidden/minimized `target` windows are automatically unhidden.
+    pub fn fill_empty_slot(&mut self, target: WindowId, slot: EmptySlot) -> bool {
+        if target.is_slot() || slot.span == Span::Hidden {
+            return false;
+        }
+        let Some(fid) = self.focused else {
+            return false;
+        };
+        let (Some((mut si, _)), Some((ti, tii))) = (self.find_item(fid), self.find_item(target))
+        else {
+            return false;
+        };
+        if si == ti {
+            return false;
+        }
+        if self.spaces[si].has_overlap(slot.span, slot.top, slot.height, None) {
+            return false;
+        }
+
+        // Remove `target` from its donor Space `ti` (leaving other donor windows intact).
+        self.spaces[ti].items.remove(tii);
+        if self.spaces[ti].items.is_empty() {
+            self.spaces.remove(ti);
+            if ti < si {
+                si -= 1;
+            }
+        }
+
+        let split = self.spaces[si].split;
+        self.spaces[si].items.push(Item {
+            id: target,
+            span: slot.span,
+            top: slot.top,
+            height: slot.height,
+            restore: slot.span,
+            split,
+        });
+        self.min_heights.remove(&target);
+        self.min_widths.remove(&target);
+        self.focused = Some(target);
+        self.ensure_visible();
+        true
+    }
+
+    /// Add a brand-new window `id` directly into an empty region `slot` of the active Space.
+    /// Returns false if `id` already exists, there is no active Space, or `slot` is occupied.
+    pub fn add_window_in_empty_slot(&mut self, id: WindowId, slot: EmptySlot) -> bool {
+        if id.is_slot() || slot.span == Span::Hidden || self.find_item(id).is_some() {
+            return false;
+        }
+        let Some(fid) = self.focused else {
+            return false;
+        };
+        let Some((si, _)) = self.find_item(fid) else {
+            return false;
+        };
+        if self.spaces[si].has_overlap(slot.span, slot.top, slot.height, None) {
+            return false;
+        }
+        let split = self.spaces[si].split;
+        self.spaces[si].items.push(Item {
+            id,
+            span: slot.span,
+            top: slot.top,
+            height: slot.height,
+            restore: slot.span,
+            split,
+        });
+        self.focused = Some(id);
         self.ensure_visible();
         true
     }

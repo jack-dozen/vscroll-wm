@@ -211,6 +211,22 @@ impl Workspaces {
         self.normalize();
     }
 
+    /// Add a new window into the largest empty region of the active Space (if one exists).
+    /// Returns false if no empty region is available (caller can fall back to `add_window`).
+    pub fn add_window_in_empty_slot(&mut self, id: WindowId) -> bool {
+        if self.workspace_of(id).is_some() {
+            return false;
+        }
+        let Some(slot) = self.cur().empty_slots_in_active_space().into_iter().next() else {
+            return false;
+        };
+        let ok = self.cur_mut().add_window_in_empty_slot(id, slot);
+        if ok {
+            self.normalize();
+        }
+        ok
+    }
+
     /// Add a new window with optional workspace (0-indexed, 0..=8), span, and height.
     pub fn add_window_with(
         &mut self,
@@ -242,6 +258,14 @@ impl Workspaces {
     pub fn remove_window(&mut self, id: WindowId) {
         if let Some(n) = self.workspace_of(id) {
             self.strips[n].remove_window(id);
+            self.normalize();
+        }
+    }
+
+    /// Remove a window (e.g. dragged out to float) and reveal the most recently used Space.
+    pub fn remove_window_focus_mru(&mut self, id: WindowId) {
+        if let Some(n) = self.workspace_of(id) {
+            self.strips[n].remove_window_focus_mru(id);
             self.normalize();
         }
     }
