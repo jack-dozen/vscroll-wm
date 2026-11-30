@@ -1408,4 +1408,108 @@ impl Strip {
         self.ensure_visible();
         true
     }
+
+    /// Smart placement for a brand-new window inside the active Space (used by
+    /// `noren-launcher` `Alt+Enter`):
+    /// 1. If the active Space has an empty region, fill the largest empty slot.
+    /// 2. Otherwise, if the active Space has fewer than 4 visible windows (max 2×2),
+    ///    progressively BSP-split the focused window (Full -> Left/Right, Half -> Top/Bottom),
+    ///    falling back to another splittable window in the same Space if the focused one is
+    ///    already a quarter.
+    /// 3. If the Space is already at 2×2 (4 visible windows) or cannot split, returns `false`
+    ///    so the caller opens a new Space.
+    pub fn add_window_smart_in_active_space(&mut self, id: WindowId) -> bool {
+        if id.is_slot() || self.find_item(id).is_some() {
+            return false;
+        }
+        // 1. Prefer any empty region in the active Space.
+        if let Some(slot) = self.empty_slots_in_active_space().into_iter().next() {
+            return self.add_window_in_empty_slot(id, slot);
+        }
+        let Some(fid) = self.focused else {
+            return false;
+        };
+        let Some((si, _)) = self.find_item(fid) else {
+            return false;
+        };
+        // 2. Cap progressive BSP splitting at 2×2 (4 visible windows per Space).
+        if self.spaces[si].visible_count() >= 4 {
+            return false;
+        }
+        let can_split = |it: &Item| -> bool {
+            match it.span {
+                Span::Full => true,
+                Span::Left | Span::Right => {
+                    let (y0, y1) = it.v_range();
+                    (y1 - y0) > 550 // Full-height lane can split into two halves (quarters)
+                }
+                Span::Hidden => false,
+            }
+        };
+        // Prefer splitting the focused window; if it is already a quarter, pick another
+        // splittable window in the same Space (e.g. the full-height opposite lane).
+        let target = self.spaces[si]
+            .items
+            .iter()
+            .find(|it| it.id == fid && can_split(it))
+            .or_else(|| self.spaces[si].items.iter().find(|it| can_split(it)))
+            .map(|it| it.id);
+        let Some(target) = target else {
+            return false;
+        };
+        self.insert_window(id, InsertPosition::Split(target, false))
+    }
+
+    /// All visible (non-hidden, non-slot) window IDs in the currently focused Space.
+    pub fn active_space_window_ids(&self) -> Vec<WindowId> {
+        let Some(fid) = self.focused else {
+            return Vec::new();
+        };
+        let Some((si, _)) = self.find_item(fid) else {
+            return Vec::new();
+        };
+        self.spaces[si]
+            .items
+            .iter()
+            .filter(|it| it.span != Span::Hidden && !it.id.is_slot())
+            .map(|it| it.id)
+            .collect()
+    }
+
+    /// Index of the currently focused Space, if any.
+    pub fn active_space_index(&self) -> Option<usize> {
+        self.focused.and_then(|fid| self.find_item(fid)).map(|(si, _)| si)
+    }
+
+    /// Move the entire active Space up or down by one position in the strip.
+    pub fn move_active_space(&mut self, dir: Dir) -> bool {
+        let Some(si) = self.active_space_index() else {
+            return false;
+        };
+        let target = match dir {
+            Dir::Up if si > 0 => si - 1,
+            Dir::Down if si + 1 < self.spaces.len() => si + 1,
+            _ => return false,
+        };
+        self.spaces.swap(si, target);
+        self.cue = self.focused.map(|id| (id, dir));
+        self.ensure_visible();
+        true
+    }
+
+    /// Move the entire active Space to insertion slot `slot_idx` (`0..=spaces.len()`).
+    pub fn reposition_active_space(&mut self, slot_idx: usize) -> bool {
+        let Some(si) = self.active_space_index() else {
+            return false;
+        };
+        let target = slot_idx.min(self.spaces.len());
+        if target == si || target == si + 1 {
+            return false;
+        }
+        let sp = self.spaces.remove(si);
+        let dst = if target > si { target - 1 } else { target };
+        self.spaces.insert(dst, sp);
+        self.ensure_visible();
+        true
+    }
 }

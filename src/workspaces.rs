@@ -211,16 +211,14 @@ impl Workspaces {
         self.normalize();
     }
 
-    /// Add a new window into the largest empty region of the active Space (if one exists).
-    /// Returns false if no empty region is available (caller can fall back to `add_window`).
+    /// Add a new window into the active Space (filling an empty slot if one exists, or
+    /// progressively BSP-splitting up to a 2×2 grid). Returns false if the active Space
+    /// is already full at 2×2 (caller falls back to `add_window` in a new Space).
     pub fn add_window_in_empty_slot(&mut self, id: WindowId) -> bool {
         if self.workspace_of(id).is_some() {
             return false;
         }
-        let Some(slot) = self.cur().empty_slots_in_active_space().into_iter().next() else {
-            return false;
-        };
-        let ok = self.cur_mut().add_window_in_empty_slot(id, slot);
+        let ok = self.cur_mut().add_window_smart_in_active_space(id);
         if ok {
             self.normalize();
         }
@@ -397,6 +395,85 @@ impl Workspaces {
     pub fn move_focused_rel(&mut self, delta: i32) -> Option<WindowId> {
         let n = self.active as i64 + delta as i64;
         usize::try_from(n).ok().and_then(|n| self.move_focused_to(n))
+    }
+
+    /// Move the entire active Space (preserving every window's layout & split ratio)
+    /// from the active workspace to workspace `n` (inserted at `insert_idx`, or below
+    /// the destination's focused Space if `None`). Returns the moved window IDs.
+    pub fn move_active_space_to(
+        &mut self,
+        n: usize,
+        insert_idx: Option<usize>,
+    ) -> Vec<WindowId> {
+        let a = self.active;
+        if n == a || n >= self.strips.len() {
+            return Vec::new();
+        }
+        let Some(si) = self.strips[a].active_space_index() else {
+            return Vec::new();
+        };
+        let moved_focus = self.strips[a].focused();
+        let sp = self.strips[a].spaces.remove(si);
+        let moved_ids: Vec<WindowId> = sp
+            .items
+            .iter()
+            .filter(|it| !it.id.is_slot())
+            .map(|it| it.id)
+            .collect();
+        if moved_ids.is_empty() {
+            return Vec::new();
+        }
+        let mut mins_h = Vec::new();
+        let mut mins_w = Vec::new();
+        for &id in &moved_ids {
+            if let Some(h) = self.strips[a].min_heights.remove(&id) {
+                mins_h.push((id, h));
+            }
+            if let Some(w) = self.strips[a].min_widths.remove(&id) {
+                mins_w.push((id, w));
+            }
+            self.strips[a].recent_focus.retain(|&w| w != id);
+        }
+        // Update focus in source workspace.
+        let src_next = (si..self.strips[a].spaces.len())
+            .chain((0..si.min(self.strips[a].spaces.len())).rev())
+            .find_map(|k| {
+                self.strips[a].spaces[k]
+                    .items
+                    .iter()
+                    .find(|it| it.span != Span::Hidden)
+                    .map(|it| it.id)
+            });
+        self.strips[a].focused = src_next;
+        self.strips[a].ensure_visible();
+
+        // Insert into destination workspace.
+        let dst = &mut self.strips[n];
+        let at = match insert_idx {
+            Some(idx) => idx.min(dst.spaces.len()),
+            None => dst
+                .active_space_index()
+                .map_or(dst.spaces.len(), |dsi| dsi + 1),
+        };
+        dst.spaces.insert(at, sp);
+        for (id, h) in mins_h {
+            dst.min_heights.insert(id, h);
+        }
+        for (id, w) in mins_w {
+            dst.min_widths.insert(id, w);
+        }
+        dst.focused = moved_focus.or_else(|| moved_ids.first().copied());
+        dst.ensure_visible();
+        self.normalize();
+        moved_ids
+    }
+
+    /// Move the entire active Space to the previous (`-1`) or next (`+1`) workspace.
+    pub fn move_active_space_rel(&mut self, delta: i32) -> Vec<WindowId> {
+        let n = self.active as i64 + delta as i64;
+        usize::try_from(n)
+            .map(|n| self.move_active_space_to(n, None))
+            .unwrap_or_default()
     }
 
     pub fn overviews(&self) -> Vec<(usize, Overview)> {

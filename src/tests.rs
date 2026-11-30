@@ -623,3 +623,81 @@ fn remove_window_focus_mru_reveals_most_recent_space() {
     assert_eq!(at(&s, A), rect(0, 0, 1920, 1080));
     assert!(vis(&s, A));
 }
+
+#[test]
+fn move_and_reposition_whole_space_preserve_internal_layout() {
+    // Space 0: A(Left) + B(Right), Space 1: C(Full), Space 2: D(Full)
+    let mut s = strip();
+    s.add_window(A);
+    s.snap(Dir::Left);
+    s.add_window(B);
+    s.snap(Dir::Right);
+    s.add_window(C);
+    s.add_window(D);
+    s.set_focus(A);
+    assert_eq!(s.active_space_window_ids(), vec![A, B]);
+
+    // Move whole Space 0 down -> now Space 0 is C, Space 1 is A+B, Space 2 is D.
+    assert!(s.move_active_space(Dir::Down));
+    assert_eq!(s.spaces()[0].items[0].id, C);
+    assert_eq!(s.spaces()[1].items.len(), 2);
+    assert_eq!(at(&s, A), rect(0, 0, 960, 1080));
+    assert_eq!(at(&s, B), rect(960, 0, 960, 1080));
+
+    // Reposition active Space (index 1) to end (slot 3).
+    assert!(s.reposition_active_space(3));
+    assert_eq!(s.spaces()[0].items[0].id, C);
+    assert_eq!(s.spaces()[1].items[0].id, D);
+    assert_eq!(s.spaces()[2].items.len(), 2);
+}
+
+#[test]
+fn move_active_space_across_workspaces_preserves_layout_and_split() {
+    let mut w = Workspaces::new(rect(0, 0, 1920, 1080));
+    w.add_window(A);
+    w.cur_mut().snap(Dir::Left);
+    w.add_window(B);
+    w.cur_mut().snap(Dir::Right);
+    w.cur_mut().adjust_split(192); // 60/40
+    w.add_window(C); // Space 1 in WS 0
+    w.cur_mut().set_focus(A);
+
+    let moved = w.move_active_space_to(1, None);
+    assert_eq!(moved, vec![A, B]);
+    assert_eq!(w.workspace_of(A), Some(1));
+    assert_eq!(w.workspace_of(B), Some(1));
+    assert_eq!(w.workspace_of(C), Some(0));
+    assert_eq!(w.strip(1).unwrap().spaces()[0].split, 600);
+    assert_eq!(w.strip(1).unwrap().spaces()[0].items.len(), 2);
+}
+
+#[test]
+fn smart_add_in_active_space_progressively_splits_up_to_2x2() {
+    let e = WindowId(5);
+    let mut w = Workspaces::new(rect(0, 0, 1920, 1080));
+    w.add_window(A); // 1: A(Full)
+
+    // 2: Full -> Halves (A Left, B Right)
+    assert!(w.add_window_in_empty_slot(B));
+    assert_eq!(w.cur().spaces().len(), 1);
+    assert_eq!(at(w.cur(), A), rect(0, 0, 960, 1080));
+    assert_eq!(at(w.cur(), B), rect(960, 0, 960, 1080));
+
+    // 3: Main-Stack (A Left, B Right-Top, C Right-Bottom)
+    assert!(w.add_window_in_empty_slot(C));
+    assert_eq!(w.cur().spaces().len(), 1);
+    assert_eq!(at(w.cur(), A), rect(0, 0, 960, 1080));
+    assert_eq!(at(w.cur(), B), rect(960, 0, 960, 540));
+    assert_eq!(at(w.cur(), C), rect(960, 540, 960, 540));
+
+    // 4: Focus is on C (already a quarter) -> splits A into Left-Top + Left-Bottom (2x2!)
+    assert!(w.add_window_in_empty_slot(D));
+    assert_eq!(w.cur().spaces().len(), 1);
+    assert_eq!(at(w.cur(), A), rect(0, 0, 960, 540));
+    assert_eq!(at(w.cur(), D), rect(0, 540, 960, 540));
+    assert_eq!(at(w.cur(), B), rect(960, 0, 960, 540));
+    assert_eq!(at(w.cur(), C), rect(960, 540, 960, 540));
+
+    // 5: Already at 2x2 cap -> returns false (caller falls back to a new Space).
+    assert!(!w.add_window_in_empty_slot(e));
+}
